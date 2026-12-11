@@ -135,6 +135,22 @@ def fetch_eastmoney_southbound():
     return result
 
 
+def fetch_akshare_southbound():
+    """備援：透過 akshare 抓取全量港股通成份股（約 550+ 隻）"""
+    import akshare as ak
+    result = {}
+    try:
+        df = ak.stock_hk_ggt_components_em()
+        for _, row in df.iterrows():
+            code = "".join(ch for ch in str(row["代码"]) if ch.isdigit()).zfill(5)
+            if len(code) == 5 and not code.startswith("8"):
+                name = PINNED_NAMES.get(code) or str(row["名称"]).strip()
+                result[code] = {"name": name, "nb_pct": 0.0}
+    except Exception as e:
+        print(f"akshare 讀取失敗: {e}", flush=True)
+    return result
+
+
 def get_southbound_universe(recent_dates, date_20d_str):
     session = requests.Session()
     headers = {**HEADERS, "Referer": MUTUAL_URL}
@@ -146,8 +162,9 @@ def get_southbound_universe(recent_dates, date_20d_str):
     gen = soup.find("input", {"id": "__VIEWSTATEGENERATOR"})
     val = soup.find("input", {"id": "__EVENTVALIDATION"})
 
-    if not latest_map and vs and gen:
-        for d_try in reversed(recent_dates[-3:]):
+    # 若不足 450 隻，帶入最新交易日 POST 重試港交所總表
+    if len(latest_map) < 450 and vs and gen:
+        for d_try in reversed(recent_dates[-5:]):
             payload = {
                 "__EVENTTARGET": "btnSearch", "__EVENTARGUMENT": "",
                 "__VIEWSTATE": vs["value"], "__VIEWSTATEGENERATOR": gen["value"],
@@ -157,14 +174,23 @@ def get_southbound_universe(recent_dates, date_20d_str):
             if val:
                 payload["__EVENTVALIDATION"] = val["value"]
             try:
-                latest_map = parse_mutual_table(session.post(MUTUAL_URL, data=payload, headers=headers, timeout=15).text)
-                if latest_map:
+                tmp = parse_mutual_table(session.post(MUTUAL_URL, data=payload, headers=headers, timeout=15).text)
+                if len(tmp) > len(latest_map):
+                    latest_map = tmp
+                if len(latest_map) >= 450:
                     break
             except Exception:
                 continue
 
-    if not latest_map:
-        latest_map = fetch_eastmoney_southbound()
+    # 若仍不足 450 隻，以 akshare 補齊全量港股通名單
+    if len(latest_map) < 450:
+        print(f"港交所僅回傳 {len(latest_map)} 隻，啟動 akshare 補齊全量港股通...", flush=True)
+        ak_map = fetch_akshare_southbound()
+        for k, v in ak_map.items():
+            if k not in latest_map:
+                latest_map[k] = v
+
+    print(f"最終取得全港股通名單：共 {len(latest_map)} 隻", flush=True)
 
     prev20_map = {}
     if date_20d_str and vs and gen:
