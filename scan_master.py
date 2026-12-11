@@ -418,14 +418,14 @@ if __name__ == "__main__":
     # 3. 批量下載日線並計算全市場 RS Rating
     tech_stats = batch_scan_technicals(all_codes)
 
-    # 4. 漏斗篩選進入深度掃描的標的
+        # 4. 漏斗篩選進入深度掃描的標的
     candidates = []
     for code in all_codes:
         if code not in tech_stats:
             continue
         t = tech_stats[code]
         info_now = latest_map.get(code, {"name": PINNED_NAMES.get(code, f"{code}.HK"), "nb_pct": 0.0})
-               nb_now = info_now["nb_pct"]
+        nb_now = info_now["nb_pct"]
         nb_chg = round(nb_now - prev20_map.get(code, {}).get("nb_pct", nb_now), 2)
 
         is_pinned = code in PINNED_CODES
