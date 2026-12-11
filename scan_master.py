@@ -35,8 +35,10 @@ HEADERS = {
     "Origin": "https://www3.hkexnews.hk",
 }
 
+
 def code_to_yf(code: str) -> str:
     return f"{int(code):04d}.HK"
+
 
 def extract_cell(row, css_class):
     td = row.select_one(f"td.{css_class}")
@@ -44,6 +46,7 @@ def extract_cell(row, css_class):
         return ""
     body = td.select_one("div.mobile-list-body")
     return body.get_text(strip=True) if body else td.get_text(strip=True)
+
 
 # ==========================================
 # 2. 大市方向 (M)
@@ -69,7 +72,9 @@ def get_hsi_market_status():
     else:
         status, signal = "大市調整中 (Market in Correction)", "RED"
 
+    now_hkt = datetime.datetime.now(pytz.timezone("Asia/Hong_Kong")).strftime("%Y-%m-%d %H:%M HKT")
     return {
+        "updated_at": now_hkt,
         "hsi_close": round(last_close, 2),
         "sma50": round(sma50, 2),
         "sma200": round(sma200, 2),
@@ -77,6 +82,7 @@ def get_hsi_market_status():
         "status": status,
         "signal": signal,
     }
+
 
 # ==========================================
 # 3. 港股通名單與北水總表（含備援）
@@ -103,6 +109,7 @@ def parse_mutual_table(html):
         result[code] = {"name": name, "nb_pct": float(m_pct.group(1)) if m_pct else 0.0}
     return result
 
+
 def fetch_eastmoney_southbound():
     url = "https://push2.eastmoney.com/api/qt/clist/get"
     result = {}
@@ -126,6 +133,7 @@ def fetch_eastmoney_southbound():
         except Exception:
             break
     return result
+
 
 def get_southbound_universe(recent_dates, date_20d_str):
     session = requests.Session()
@@ -175,6 +183,7 @@ def get_southbound_universe(recent_dates, date_20d_str):
 
     return latest_map, prev20_map
 
+
 # ==========================================
 # 4. 批量下載 1 年日線並計算全市場 RS Rating
 # ==========================================
@@ -187,7 +196,7 @@ def batch_scan_technicals(codes):
         chunk = code_list[i:i + chunk_size]
         yf_map = {code_to_yf(c): c for c in chunk}
         tickers = list(yf_map.keys())
-        print(f"批量下載技術面 ({i+1} - {min(i+chunk_size, len(code_list))})...", flush=True)
+        print(f"批量下載技術面 ({i + 1} - {min(i + chunk_size, len(code_list))})...", flush=True)
         try:
             raw = yf.download(tickers, period="1y", group_by="ticker", threads=True, progress=False, auto_adjust=True)
         except Exception:
@@ -252,6 +261,7 @@ def batch_scan_technicals(codes):
 
     return stats
 
+
 # ==========================================
 # 5. 深度掃描：CCASS 席位 + 基本面 (C / A / I)
 # ==========================================
@@ -301,6 +311,7 @@ def get_ccass_snapshot(session, stock_code, date_str):
         }
     except Exception:
         return None
+
 
 def analyze_deep(item):
     code = item["code_raw"]
@@ -360,11 +371,16 @@ def analyze_deep(item):
                 trap_flag = True
 
         i_score = 0
-        if t["stage2"]: i_score += 1
-        if 5.0 <= nb_pct <= 25.0 and nb_chg_20d > 0.2: i_score += 1
-        if long_chg_20d > 0.1 or nb_chg_20d > 0.3: i_score += 1
-        if retail_chg_20d < -0.05: i_score += 1
-        if top10_chg_20d > 0 and part_chg_20d <= 0: i_score += 1
+        if t["stage2"]:
+            i_score += 1
+        if 5.0 <= nb_pct <= 25.0 and nb_chg_20d > 0.2:
+            i_score += 1
+        if long_chg_20d > 0.1 or nb_chg_20d > 0.3:
+            i_score += 1
+        if retail_chg_20d < -0.05:
+            i_score += 1
+        if top10_chg_20d > 0 and part_chg_20d <= 0:
+            i_score += 1
 
     print(f"完成 {code}.HK ({name}) | RS:{t['rs_rating']} | I:{i_score}/5", flush=True)
     return {
@@ -382,168 +398,31 @@ def analyze_deep(item):
         "i_score": i_score,
     }
 
-# ==========================================
-# 6. 生成統一靜態網頁 (index.html)
-# ==========================================
-def fmt_pct(val):
-    if val is None or pd.isna(val):
-        return '<span class="muted">N/A</span>'
-    cls = "up" if val > 0 else ("down" if val < 0 else "")
-    return f'<span class="{cls}">{val:+.1f}%</span>'
-
-def build_html(results, market_info, total_uni, total_stage2):
-    now_str = datetime.datetime.now(pytz.timezone("Asia/Hong_Kong")).strftime("%Y-%m-%d %H:%M HKT")
-    sig_color = {"GREEN": "#16a34a", "YELLOW": "#ca8a04", "RED": "#dc2626"}[market_info["signal"]]
-
-    rows_html = ""
-    for r in sorted(results, key=lambda x: (x["i_score"], x["rs_rating"]), reverse=True):
-        price_cls = "up" if r["chg_pct"] >= 0 else "down"
-        nb_cls = "up" if r["nb_chg_20d"] > 0 else ("down" if r["nb_chg_20d"] < 0 else "")
-        long_cls = "up" if r["long_chg_20d"] > 0 else ("down" if r["long_chg_20d"] < 0 else "")
-        retail_cls = "up" if r["retail_chg_20d"] < 0 else ("down" if r["retail_chg_20d"] > 0 else "")
-
-        is_golden = (5.0 <= r["nb_pct"] <= 25.0) and (r["nb_chg_20d"] > 0)
-        is_elite = (r["rs_rating"] >= 80) and (r["i_score"] >= 3) and r["is_stage2"]
-        is_fund_ok = (r["eps_g"] is not None and r["eps_g"] >= 15) or (r["rev_g"] is not None and r["rev_g"] >= 15)
-
-        tags = []
-        if is_elite: tags.append("elite")
-        if r["is_stage2"]: tags.append("stage2")
-        if is_golden: tags.append("golden")
-        if is_fund_ok: tags.append("fund")
-
-        trend_badge = "✅ 模板" if r["trend_ok"] else ("✅ S2" if r["is_stage2"] else "⏸️ 整理")
-        trap_html = f'<span class="badge warn">{r["trap"]}</span>' if "疑似" in r["trap"] else f'<span class="muted">{r["trap"]}</span>'
-
-        rows_html += f"""
-        <tr data-tags="{' '.join(tags)}">
-            <td><strong>{r['code']}</strong><br><small class="muted">{r['name']}</small></td>
-            <td>{r['price']:.2f} <span class="{price_cls}">({r['chg_pct']:+.2f}%)</span><br><small class="muted">距高點 {r['dist_52w']:.1f}%</small></td>
-            <td><strong>{r['rs_rating']}</strong></td>
-            <td>{trend_badge}<br><small class="muted">RVOL {r['rvol']:.1f}x</small></td>
-            <td>{fmt_pct(r['eps_g'])} / {fmt_pct(r['rev_g'])}</td>
-            <td>{r['nb_pct']:.1f}% <span class="{nb_cls}">({r['nb_chg_20d']:+.2f}%)</span></td>
-            <td class="{long_cls}">{r['long_chg_20d']:+.2f}%</td>
-            <td class="{retail_cls}">{r['retail_chg_20d']:+.2f}%</td>
-            <td>{f"{r['top10_pct']:.1f}% ({r['top10_chg_20d']:+.2f}%)" if r['top10_pct'] else "N/A"}</td>
-            <td>{trap_html}</td>
-            <td><strong>{r['i_score']} / 5</strong></td>
-        </tr>"""
-
-    html = f"""<!DOCTYPE html>
-<html lang="zh-HK">
-<head>
-<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>港股通 CANSLIM + CCASS 全能儀表板</title>
-<link rel="stylesheet" href="https://cdn.datatables.net/1.13.6/css/jquery.dataTables.min.css">
-<style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 20px; }}
-  .m-banner {{ background: #1e293b; border-left: 6px solid {sig_color}; padding: 14px 18px; border-radius: 8px; margin-bottom: 16px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }}
-  .stats-bar, .filter-bar {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }}
-  .pill {{ background: #1e293b; border: 1px solid #334155; padding: 6px 12px; border-radius: 6px; font-size: 13px; }}
-  .filter-btn {{ background: #334155; color: #e2e8f0; border: 1px solid #475569; padding: 6px 14px; border-radius: 6px; cursor: pointer; font-size: 13px; }}
-  .filter-btn.active {{ background: #2563eb; border-color: #3b82f6; color: #fff; font-weight: 600; }}
-  .card {{ background: #1e293b; border-radius: 10px; padding: 16px; overflow-x: auto; }}
-  table.dataTable {{ color: #e2e8f0; width: 100% !important; font-size: 13px; }}
-  table.dataTable thead th {{ background: #334155; color: #f8fafc; }}
-  table.dataTable tbody td {{ border-bottom: 1px solid #334155; }}
-  .up {{ color: #22c55e; font-weight: 600; }} .down {{ color: #ef4444; font-weight: 600; }} .muted {{ color: #94a3b8; font-size: 11px; }}
-  .badge.warn {{ background: #b91c1c; color: #fee2e2; padding: 2px 6px; border-radius: 4px; font-size: 11px; }}
-</style>
-</head>
-<body>
-  <h2 style="margin:0 0 10px 0;">港股通 CANSLIM + CCASS 全能儀表板</h2>
-  <div class="m-banner">
-    <div><strong>大市方向 (M)：{market_info['status']}</strong> ｜ 恒指 {market_info['hsi_close']}（50MA: {market_info['sma50']} / 200MA: {market_info['sma200']}）</div>
-    <div>近 25 日派發日：<strong>{market_info['dist_days_25d']} 天</strong> ｜ 更新：{now_str}</div>
-  </div>
-  <div class="stats-bar">
-    <div class="pill">全港股通：<strong>{total_uni}</strong> 隻</div>
-    <div class="pill">Stage 2 趨勢：<strong>{total_stage2}</strong> 隻</div>
-    <div class="pill">深度掃描（基本面 + CCASS）：<strong>{len(results)}</strong> 隻</div>
-  </div>
-  <div class="filter-bar">
-    <button class="filter-btn active" onclick="setFilter('all', this)">全部 ({len(results)})</button>
-    <button class="filter-btn" onclick="setFilter('elite', this)">🏆 CANSLIM 精選 (RS≥80 + I≥3)</button>
-    <button class="filter-btn" onclick="setFilter('stage2', this)">✅ Stage 2</button>
-    <button class="filter-btn" onclick="setFilter('fund', this)">📈 基本面增長 (EPS/營收≥15%)</button>
-    <button class="filter-btn" onclick="setFilter('golden', this)">💰 北水 5%-25% 黃金期</button>
-  </div>
-  <div class="card">
-    <table id="tbl" class="display">
-      <thead><tr>
-        <th>股票</th><th>現價 / 距52W高</th><th>RS</th><th>趨勢 / RVOL</th>
-        <th>EPS / 營收增長</th><th>北水 % (20日)</th><th>外資20日</th><th>散戶20日</th>
-        <th>Top10 集中度</th><th>排雷</th><th>I 評分</th>
-      </tr></thead>
-      <tbody>{rows_html}</tbody>
-    </table>
-  </div>
-<script src="https://code.jquery.com/jquery-3.7.0.min.js"></script>
-<script src="https://cdn.datatables.net/1.13.6/js/jquery.dataTables.min.js"></script>
-<script>
-  var curTag = 'all';
-  $.fn.dataTable.ext.search.push((s, d, i) => curTag === 'all' || (s.aoData[i].nTr.getAttribute('data-tags') || '').includes(curTag));
-  var tbl;
-  $(document).ready(() => {{ tbl = $('#tbl').DataTable({{ order: [[10, 'desc'], [2, 'desc']], pageLength: 50 }}); }});
-  function setFilter(tag, btn) {{
-    curTag = tag;
-    document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    tbl.draw();
-  }}
-</script>
-</body></html>"""
-
-    with open("index.html", "w", encoding="utf-8") as f:
-        f.write(html)
-    print("index.html 生成完成！", flush=True)
 
 # ==========================================
-# 7. 主執行流程
+# 6. 主執行流程
 # ==========================================
 if __name__ == "__main__":
+    # 1. 更新大市方向 (M)
     market_info = get_hsi_market_status()
     with open("market_status.json", "w", encoding="utf-8") as f:
         json.dump(market_info, f, ensure_ascii=False, indent=2)
+    print(f"大市狀態已寫入 market_status.json ({market_info['signal']})", flush=True)
 
+    # 2. 取得港股通名單及北水比例
     ref_dates = yf.Ticker("0700.HK").history(period="3mo").index.strftime("%Y/%m/%d").tolist()
     date_20d = ref_dates[-21] if len(ref_dates) >= 21 else (ref_dates[0] if ref_dates else None)
-
     latest_map, prev20_map = get_southbound_universe(ref_dates, date_20d)
     all_codes = sorted(set(latest_map.keys()) | PINNED_CODES)
 
+    # 3. 批量下載日線並計算全市場 RS Rating
     tech_stats = batch_scan_technicals(all_codes)
-    total_stage2 = sum(1 for v in tech_stats.values() if v["stage2"])
 
+    # 4. 漏斗篩選進入深度掃描的標的
     candidates = []
     for code in all_codes:
         if code not in tech_stats:
             continue
         t = tech_stats[code]
         info_now = latest_map.get(code, {"name": PINNED_NAMES.get(code, f"{code}.HK"), "nb_pct": 0.0})
-        nb_now = info_now["nb_pct"]
-        nb_chg = round(nb_now - prev20_map.get(code, {}).get("nb_pct", nb_now), 2)
-
-        is_pinned = code in PINNED_CODES
-        is_strong = (t["rs_rating"] >= 75) and (t["turnover_20d_m"] >= 20)
-        is_accum = nb_chg >= 0.8
-
-        if is_pinned or is_strong or is_accum:
-            priority = (100 if is_pinned else 0) + t["rs_rating"] + (nb_chg * 10)
-            candidates.append({
-                "code_raw": code, "name": info_now["name"], "tech": t,
-                "nb_pct_summary": nb_now, "nb_chg_summary": nb_chg, "priority": priority
-            })
-
-    selected = sorted(candidates, key=lambda x: x["priority"], reverse=True)[:MAX_DEEP_SCAN]
-    print(f"漏斗篩選出 {len(selected)} 隻標的進入深度掃描...", flush=True)
-
-    results = []
-    with ThreadPoolExecutor(max_workers=5) as ex:
-        for f in as_completed([ex.submit(analyze_deep, item) for item in selected]):
-            if f.result():
-                results.append(f.result())
-
-    pd.DataFrame(results).to_csv("canslim_master.csv", index=False, encoding="utf-8-sig")
-    build_html(results, market_info, len(latest_map), total_stage2)
+        nb_now = info_now
