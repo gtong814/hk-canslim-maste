@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>港股通 CANSLIM + CCASS 全能儀表板</title>
+  <link rel="stylesheet" href="https://cdn.datatables.net/1.13.6/css/jquery.dataTables.min.css">
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --up: #22c55e;    /* 綠升 */
+      --down: #ef4444;  /* 紅跌 */
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 20px;
+      line-height: 1.5;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    h1 { margin: 0; font-size: 22px; color: #f8fafc; }
+    .meta { color: var(--muted); font-size: 13px; }
+
+    /* 大市方向橫幅 */
+    .m-banner {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-left: 6px solid #64748b;
+      padding: 14px 18px;
+      border-radius: 10px;
+      margin-bottom: 16px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 14px;
+    }
+    .m-banner.GREEN { border-left-color: #16a34a; }
+    .m-banner.YELLOW { border-left-color: #ca8a04; }
+    .m-banner.RED { border-left-color: #dc2626; }
+
+    /* 統計膠囊與篩選列 */
+    .stats-bar, .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .pill {
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 7px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    .pill strong { color: var(--accent); font-size: 15px; }
+    .filter-btn {
+      background: #334155;
+      color: var(--text);
+      border: 1px solid #475569;
+      padding: 7px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      transition: background 0.15s;
+    }
+    .filter-btn:hover, .filter-btn.active {
+      background: #2563eb;
+      border-color: #3b82f6;
+      color: #fff;
+      font-weight: 600;
+    }
+
+    /* 表格卡片 */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+      overflow-x: auto;
+    }
+    table.dataTable { color: var(--text); border-collapse: collapse; width: 100% !important; font-size: 13px; }
+    table.dataTable thead th {
+      background: #334155;
+      color: #f8fafc;
+      padding: 11px 8px;
+      text-align: left;
+      border-bottom: 2px solid #475569;
+      white-space: nowrap;
+    }
+    table.dataTable tbody td {
+      padding: 10px 8px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    table.dataTable tbody tr:hover { background: #26354d; }
+
+    .up { color: var(--up); font-weight: 600; }
+    .down { color: var(--down); font-weight: 600; }
+    .muted { color: var(--muted); font-size: 11.5px; }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .badge.gold { background: #ca8a04; color: #fefce8; margin-left: 4px; }
+    .badge.warn { background: #b91c1c; color: #fee2e2; }
+    .badge.ok { background: #14532d; color: #bbf7d0; }
+
+    /* DataTables 暗黑樣式修正 */
+    .dataTables_wrapper .dataTables_filter input,
+    .dataTables_wrapper .dataTables_length select {
+      background: var(--bg);
+      color: #f8fafc;
+      border: 1px solid #475569;
+      border-radius: 6px;
+      padding: 4px 8px;
+    }
+    .dataTables_wrapper .dataTables_info,
+    .dataTables_wrapper .dataTables_paginate,
+    .dataTables_wrapper .dataTables_length,
+    .dataTables_wrapper .dataTables_filter {
+      color: var(--muted) !important;
+      margin-bottom: 10px;
+    }
+    .loading { text-align: center; padding: 40px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>港股通 CANSLIM + CCASS 全能儀表板</h1>
+    <div class="meta" id="update-time">載入中... ｜ 配色：綠升紅跌</div>
+  </div>
+
+  <div class="m-banner" id="market-banner">
+    <div id="market-left">正在載入恒生指數大市方向 (M)...</div>
+    <div id="market-right"></div>
+  </div>
+
+  <div class="stats-bar">
+    <div class="pill">深度掃描標的：<strong id="stat-total">-</strong> 隻</div>
+    <div class="pill">符合 Stage 2：<strong id="stat-s2">-</strong> 隻</div>
+    <div class="pill">🏆 CANSLIM 精選 (RS≥80 + I≥3)：<strong id="stat-elite">-</strong> 隻</div>
+  </div>
+
+  <div class="filter-bar">
+    <button class="filter-btn active" onclick="setFilter('all', this)">全部顯示</button>
+    <button class="filter-btn" onclick="setFilter('elite', this)">🏆 CANSLIM 精選</button>
+    <button class="filter-btn" onclick="setFilter('stage2', this)">✅ Stage 2</button>
+    <button class="filter-btn" onclick="setFilter('fund', this)">📈 基本面增長 (EPS/營收≥15%)</button>
+    <button class="filter-btn" onclick="setFilter('golden', this)">💰 北水 5%-25% 黃金期</button>
+    <button class="filter-btn" onclick="setFilter('clean', this)">🛡️ 排除疑似射倉</button>
+  </div>
+
+  <div class="card">
+    <div id="loading-msg" class="loading">正在讀取最新掃描數據 (canslim_master.csv)...</div>
+    <table id="dashboard" class="display" style="display:none;">
+      <thead>
+        <tr>
+          <th>股票</th>
+          <th>現價 / 距52W高</th>
+          <th>RS</th>
+          <th>趨勢 / RVOL</th>
+          <th>EPS / 營收增長</th>
+          <th>北水 % (20日)</th>
+          <th>外資 20日</th>
+          <th>散戶 20日</th>
+          <th>Top10 集中度</th>
+          <th>排雷</th>
+          <th>I 評分</th>
+        </tr>
+      </thead>
+      <tbody id="table-body"></tbody>
+    </table>
+  </div>
+
+  <script src="https://code.jquery.com/jquery-3.7.0.min.js"></script>
+  <script src="https://cdn.datatables.net/1.13.6/js/jquery.dataTables.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <script>
+    let currentTag = 'all';
+    let tableInstance = null;
+
+    const toNum = (v) => (v === '' || v === null || v === undefined || isNaN(Number(v))) ? null : Number(v);
+    const fmtSign = (v, suffix = '%', digits = 2) => {
+      if (v === null) return '<span class="muted">N/A</span>';
+      const cls = v > 0 ? 'up' : (v < 0 ? 'down' : '');
+      const sign = v > 0 ? '+' : '';
+      return `<span class="${cls}">${sign}${v.toFixed(digits)}${suffix}</span>`;
+    };
+
+    // 1. 讀取大市狀態 (market_status.json)
+    async function loadMarketStatus() {
+      try {
+        const res = await fetch(`market_status.json?t=${Date.now()}`);
+        if (!res.ok) throw new Error('無法讀取 market_status.json');
+        const m = await res.json();
+        const banner = document.getElementById('market-banner');
+        banner.classList.add(m.signal || '');
+        document.getElementById('market-left').innerHTML =
+          `<strong>大市方向 (M)：${m.status}</strong> ｜ 恒指 ${m.hsi_close}（50MA: ${m.sma50} / 200MA: ${m.sma200}）`;
+        document.getElementById('market-right').innerHTML =
+          `近 25 日派發日：<strong>${m.dist_days_25d} 天</strong>`;
+        if (m.updated_at) {
+          document.getElementById('update-time').textContent = `最後更新：${m.updated_at} ｜ 配色：綠升紅跌`;
+        }
+      } catch (err) {
+        document.getElementById('market-left').textContent = '暫未能載入大市狀態 (market_status.json)';
+      }
+    }
+
+    // 2. 讀取掃描結果 (canslim_master.csv)
+    function loadTableData() {
+      Papa.parse(`canslim_master.csv?t=${Date.now()}`, {
+        download: true,
+        header: true,
+        skipEmptyLines: true,
+        complete: function(results) {
+          const rows = results.data;
+          let html = '';
+          let s2Count = 0;
+          let eliteCount = 0;
+
+          rows.forEach(r => {
+            const price = toNum(r.price);
+            const chg = toNum(r.chg_pct);
+            const rs = toNum(r.rs_rating) ?? 0;
+            const dist52 = toNum(r.dist_52w);
+            const rvol = toNum(r.rvol);
+            const isS2 = String(r.is_stage2).toLowerCase() === 'true';
+            const trendOk = String(r.trend_ok).toLowerCase() === 'true';
+            const epsG = toNum(r.eps_g);
+            const revG = toNum(r.rev_g);
+            const nbPct = toNum(r.nb_pct);
+            const nbChg = toNum(r.nb_chg_20d) ?? 0;
+            const longChg = toNum(r.long_chg_20d);
+            const retailChg = toNum(r.retail_chg_20d);
+            const top10Pct = toNum(r.top10_pct);
+            const top10Chg = toNum(r.top10_chg_20d);
+            const iScore = toNum(r.i_score) ?? 0;
+            const trap = r.trap || '正常';
+
+            const isGolden = nbPct !== null && nbPct >= 5 && nbPct <= 25 && nbChg > 0;
+            const isElite = rs >= 80 && iScore >= 3 && isS2;
+            const isFundOk = (epsG !== null && epsG >= 15) || (revG !== null && revG >= 15);
+            const isClean = !trap.includes('疑似');
+
+            if (isS2) s2Count++;
+            if (isElite) eliteCount++;
+
+            const tags = [];
+            if (isElite) tags.push('elite');
+            if (isS2) tags.push('stage2');
+            if (isFundOk) tags.push('fund');
+            if (isGolden) tags.push('golden');
+            if (isClean) tags.push('clean');
+
+            const trendBadge = trendOk
+              ? '<span class="badge ok">✅ 模板</span>'
+              : (isS2 ? '<span class="badge ok">✅ S2</span>' : '<span class="muted">⏸️ 整理</span>');
+
+            const goldenTag = isGolden ? '<span class="badge gold">黃金期</span>' : '';
+            const trapHtml = trap.includes('疑似')
+              ? `<span class="badge warn">${trap}</span>`
+              : `<span class="muted">${trap}</span>`;
+
+            // 散戶減倉為利好(綠)，增倉為利淡(紅)
+            const retailHtml = retailChg === null
+              ? '<span class="muted">N/A</span>'
+              : `<span class="${retailChg < 0 ? 'up' : (retailChg > 0 ? 'down' : '')}">${retailChg > 0 ? '+' : ''}${retailChg.toFixed(2)}%</span>`;
+
+            const top10Html = top10Pct === null
+              ? '<span class="muted">N/A</span>'
+              : `${top10Pct.toFixed(1)}% (${fmtSign(top10Chg, '%', 2)})`;
+
+            html += `
+              <tr data-tags="${tags.join(' ')}">
+                <td><strong>${r.code}</strong><br><small class="muted">${r.name}</small></td>
+                <td data-order="${price ?? 0}">
+                  ${price !== null ? price.toFixed(2) : 'N/A'} (${fmtSign(chg, '%', 2)})<br>
+                  <small class="muted">距高點 ${dist52 !== null ? dist52.toFixed(1) + '%' : 'N/A'}</small>
+                </td>
+                <td><strong>${rs}</strong></td>
+                <td data-order="${rvol ?? 0}">${trendBadge}<br><small class="muted">RVOL ${rvol !== null ? rvol.toFixed(1) + 'x' : 'N/A'}</small></td>
+                <td>${fmtSign(epsG, '%', 1)} / ${fmtSign(revG, '%', 1)}</td>
+                <td data-order="${nbChg}">${nbPct !== null ? nbPct.toFixed(1) + '%' : 'N/A'} (${fmtSign(nbChg, '%', 2)}) ${goldenTag}</td>
+                <td data-order="${longChg ?? 0}">${fmtSign(longChg, '%', 2)}</td>
+                <td data-order="${retailChg ?? 0}">${retailHtml}</td>
+                <td data-order="${top10Pct ?? 0}">${top10Html}</td>
+                <td>${trapHtml}</td>
+                <td data-order="${iScore}"><strong>${iScore} / 5</strong></td>
+              </tr>`;
+          });
+
+          document.getElementById('stat-total').textContent = rows.length;
+          document.getElementById('stat-s2').textContent = s2Count;
+          document.getElementById('stat-elite').textContent = eliteCount;
+          document.getElementById('table-body').innerHTML = html;
+          document.getElementById('loading-msg').style.display = 'none';
+          document.getElementById('dashboard').style.display = 'table';
+
+          $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
+            if (currentTag === 'all') return true;
+            const row = settings.aoData[dataIndex].nTr;
+            const tags = (row.getAttribute('data-tags') || '').split(' ');
+            return tags.includes(currentTag);
+          });
+
+          tableInstance = $('#dashboard').DataTable({
+            order: [[10, 'desc'], [2, 'desc']],
+            pageLength: 50,
+            language: {
+              search: '搜尋股票：',
+              lengthMenu: '顯示 _MENU_ 筆',
+              info: '第 _START_ 至 _END_ 筆，共 _TOTAL_ 筆',
+              paginate: { previous: '上一頁', next: '下一頁' }
+            }
+          });
+        },
+        error: function() {
+          document.getElementById('loading-msg').textContent = '無法讀取 canslim_master.csv，請確認已執行 scan_master.py 並透過網頁伺服器開啟。';
+        }
+      });
+    }
+
+    function setFilter(tag, btn) {
+      currentTag = tag;
+      document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      if (tableInstance) tableInstance.draw();
+    }
+
+    loadMarketStatus();
+    loadTableData();
+  </script>
+</body>
+</html>
