@@ -1,3 +1,4 @@
+import os
 import re
 import json
 import time
@@ -24,6 +25,7 @@ PINNED_NAMES = {
 }
 PINNED_CODES = set(PINNED_NAMES.keys())
 MAX_DEEP_SCAN = 95
+UNIVERSE_CACHE = "ggt_universe.csv"
 
 NORTHBOUND_IDS = {"A00003", "A00004"}
 LONG_ONLY_IDS = {"C00010", "C00019", "C00100", "C00039", "C00018"}
@@ -87,12 +89,17 @@ def get_hsi_market_status():
 
 
 # ==========================================
-# 3. 全港股通名單與北水總表（三層備援確保 550+ 隻）
+# 3. 全港股通名單與北水總表（港交所 + 本地快取 + 備援）
 # ==========================================
 def parse_mutual_table(html):
     soup = BeautifulSoup(html, "lxml")
+    rows = (
+        soup.select("table#mutualmarket-result tbody tr")
+        or soup.select("table.table tbody tr")
+        or soup.select("table tbody tr")
+    )
     result = {}
-    for row in soup.select("table tbody tr"):
+    for row in rows:
         tds = row.find_all("td")
         if len(tds) < 4:
             continue
@@ -100,11 +107,11 @@ def parse_mutual_table(html):
             (td.select_one("div.mobile-list-body") or td).get_text(" ", strip=True)
             for td in tds[:4]
         ]
-        m_code = re.search(r"\b(\d{5})\b", vals[0])
-        if not m_code:
+        digits = "".join(ch for ch in vals[0] if ch.isdigit())
+        if not digits:
             continue
-        code = m_code.group(1)
-        if code.startswith("8"):
+        code = digits.zfill(5)
+        if len(code) != 5 or code.startswith("8"):
             continue
         name = PINNED_NAMES.get(code) or re.sub(r"^股份名稱[:：]\s*", "", vals[1]).strip()
         m_pct = re.search(r"([\d\.]+)\s*%", vals[3])
@@ -112,24 +119,38 @@ def parse_mutual_table(html):
     return result
 
 
-def fetch_akshare_southbound():
-    """備援 1：透過 akshare 抓取全量港股通成份股"""
-    import akshare as ak
-    result = {}
+def load_universe_cache():
+    """讀取本地快取（兼容 code/name/nb_pct 及舊版 Ticker/Name/Southbound_% 格式）"""
+    cached = {}
+    if not os.path.exists(UNIVERSE_CACHE):
+        return cached
     try:
-        df = ak.stock_hk_ggt_components_em()
-        for _, row in df.iterrows():
-            code = "".join(ch for ch in str(row["代码"]) if ch.isdigit()).zfill(5)
-            if len(code) == 5 and not code.startswith("8"):
-                name = PINNED_NAMES.get(code) or str(row["名称"]).strip()
-                result[code] = {"name": name, "nb_pct": 0.0}
+        df = pd.read_csv(UNIVERSE_CACHE, dtype=str)
+        code_col = "code" if "code" in df.columns else ("Ticker" if "Ticker" in df.columns else None)
+        name_col = "name" if "name" in df.columns else ("Name" if "Name" in df.columns else None)
+        pct_col = "nb_pct" if "nb_pct" in df.columns else ("Southbound_%" if "Southbound_%" in df.columns else None)
+        if not code_col:
+            return cached
+        for _, r in df.iterrows():
+            digits = "".join(ch for ch in str(r[code_col]) if ch.isdigit())
+            if not digits:
+                continue
+            c = digits.zfill(5)
+            if len(c) != 5 or c.startswith("8"):
+                continue
+            name = PINNED_NAMES.get(c) or (str(r[name_col]).strip() if name_col and pd.notna(r[name_col]) else f"{c}.HK")
+            try:
+                pct = float(r[pct_col]) if pct_col and pd.notna(r[pct_col]) else 0.0
+            except ValueError:
+                pct = 0.0
+            cached[c] = {"name": name, "nb_pct": pct}
     except Exception as e:
-        print(f"akshare 讀取失敗: {e}", flush=True)
-    return result
+        print(f"讀取快取 {UNIVERSE_CACHE} 失敗: {e}", flush=True)
+    return cached
 
 
 def fetch_eastmoney_southbound():
-    """備援 2：東方財富分頁接口"""
+    """最後備援：東方財富分頁接口（加延遲防限流）"""
     url = "https://push2.eastmoney.com/api/qt/clist/get"
     result = {}
     for page in range(1, 9):
@@ -149,15 +170,18 @@ def fetch_eastmoney_southbound():
                 code = str(item.get("f12", "")).zfill(5)
                 if len(code) == 5 and code.isdigit() and not code.startswith("8"):
                     result[code] = {"name": PINNED_NAMES.get(code) or str(item.get("f14", code)).strip(), "nb_pct": 0.0}
-        except Exception:
+            time.sleep(0.6)
+        except Exception as e:
+            print(f"東方財富第 {page} 頁讀取失敗: {e}", flush=True)
             break
     return result
 
 
 def get_southbound_universe(recent_dates, date_20d_str):
     session = requests.Session()
-    headers = {**HEADERS, "Referer": MUTUAL_URL}
-    r_get = session.get(MUTUAL_URL, headers=headers, timeout=15)
+    headers = {"User-Agent": HEADERS["User-Agent"], "Referer": MUTUAL_URL}
+    r_get = session.get(MUTUAL_URL, headers=headers, timeout=20)
+    r_get.encoding = "utf-8"
     latest_map = parse_mutual_table(r_get.text)
 
     soup = BeautifulSoup(r_get.text, "lxml")
@@ -165,6 +189,7 @@ def get_southbound_universe(recent_dates, date_20d_str):
     gen = soup.find("input", {"id": "__VIEWSTATEGENERATOR"})
     val = soup.find("input", {"id": "__EVENTVALIDATION"})
 
+    # 1. 若港交所初始 GET 不足 450 隻，帶入最近交易日 POST 重試
     if len(latest_map) < 450 and vs and gen:
         for d_try in reversed(recent_dates[-5:]):
             payload = {
@@ -176,25 +201,39 @@ def get_southbound_universe(recent_dates, date_20d_str):
             if val:
                 payload["__EVENTVALIDATION"] = val["value"]
             try:
-                tmp = parse_mutual_table(session.post(MUTUAL_URL, data=payload, headers=headers, timeout=15).text)
+                r_post = session.post(MUTUAL_URL, data=payload, headers=headers, timeout=20)
+                r_post.encoding = "utf-8"
+                tmp = parse_mutual_table(r_post.text)
                 if len(tmp) > len(latest_map):
                     latest_map = tmp
                 if len(latest_map) >= 450:
+                    print(f"透過港交所 POST ({d_try}) 取得 {len(latest_map)} 隻港股通", flush=True)
                     break
             except Exception:
                 continue
 
-    if len(latest_map) < 450:
-        print(f"港交所僅回傳 {len(latest_map)} 隻，啟動 akshare 補齊全量港股通...", flush=True)
-        for k, v in fetch_akshare_southbound().items():
-            if k not in latest_map:
-                latest_map[k] = v
+    # 2. 若成功抓到全量 (>= 450 隻)，更新本地快取 ggt_universe.csv
+    if len(latest_map) >= 450:
+        pd.DataFrame([
+            {"code": k, "name": v["name"], "nb_pct": v["nb_pct"]}
+            for k, v in sorted(latest_map.items())
+        ]).to_csv(UNIVERSE_CACHE, index=False, encoding="utf-8-sig")
+        print(f"已更新全量快取 {UNIVERSE_CACHE}（{len(latest_map)} 隻）", flush=True)
+    else:
+        # 3. 不足 450 隻時，優先從本地快取補齊
+        cached_map = load_universe_cache()
+        if cached_map:
+            for k, v in cached_map.items():
+                if k not in latest_map:
+                    latest_map[k] = v
+            print(f"已從本地快取 {UNIVERSE_CACHE} 補齊至 {len(latest_map)} 隻", flush=True)
 
-    if len(latest_map) < 450:
-        print(f"目前僅 {len(latest_map)} 隻，啟動東方財富備援補齊...", flush=True)
-        for k, v in fetch_eastmoney_southbound().items():
-            if k not in latest_map:
-                latest_map[k] = v
+        # 4. 若仍不足 450 隻，嘗試東方財富分頁備援
+        if len(latest_map) < 450:
+            print(f"目前僅 {len(latest_map)} 隻，啟動東方財富備援補齊...", flush=True)
+            for k, v in fetch_eastmoney_southbound().items():
+                if k not in latest_map:
+                    latest_map[k] = v
 
     print(f"最終取得全港股通名單：共 {len(latest_map)} 隻", flush=True)
 
@@ -209,7 +248,9 @@ def get_southbound_universe(recent_dates, date_20d_str):
             }
             if val:
                 payload["__EVENTVALIDATION"] = val["value"]
-            prev20_map = parse_mutual_table(session.post(MUTUAL_URL, data=payload, headers=headers, timeout=15).text)
+            r_post = session.post(MUTUAL_URL, data=payload, headers=headers, timeout=20)
+            r_post.encoding = "utf-8"
+            prev20_map = parse_mutual_table(r_post.text)
         except Exception:
             pass
 
