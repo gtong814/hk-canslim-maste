@@ -11,14 +11,16 @@ from bs4 import BeautifulSoup
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ==========================================
-# 1. 核心配置與席位分類
+# 1. 核心配置與 CCASS 席位分類
 # ==========================================
 PINNED_NAMES = {
     "00700": "騰訊控股", "03690": "美團-W", "01810": "小米集團-W",
     "09988": "阿里巴巴-W", "00941": "中國移動", "00883": "中國海洋石油",
     "01024": "快手-W", "02015": "理想汽車-W", "09868": "小鵬汽車-W",
-    "00981": "中芯國際", "02382": "舜宇光學", "00388": "香港交易所",
-    "01211": "比亞迪股份"
+    "00981": "中芯國際", "02382": "舜宇光學", "09660": "地平線機械人",
+    "01686": "新意網集團", "02858": "易鑫集團", "09880": "優必選",
+    "02276": "康耐特光學", "06082": "壁仞科技", "06166": "劍橋科技",
+    "00388": "香港交易所", "01211": "比亞迪股份"
 }
 PINNED_CODES = set(PINNED_NAMES.keys())
 MAX_DEEP_SCAN = 95
@@ -85,7 +87,7 @@ def get_hsi_market_status():
 
 
 # ==========================================
-# 3. 港股通名單與北水總表（含備援）
+# 3. 全港股通名單與北水總表（三層備援確保 550+ 隻）
 # ==========================================
 def parse_mutual_table(html):
     soup = BeautifulSoup(html, "lxml")
@@ -110,7 +112,24 @@ def parse_mutual_table(html):
     return result
 
 
+def fetch_akshare_southbound():
+    """備援 1：透過 akshare 抓取全量港股通成份股"""
+    import akshare as ak
+    result = {}
+    try:
+        df = ak.stock_hk_ggt_components_em()
+        for _, row in df.iterrows():
+            code = "".join(ch for ch in str(row["代码"]) if ch.isdigit()).zfill(5)
+            if len(code) == 5 and not code.startswith("8"):
+                name = PINNED_NAMES.get(code) or str(row["名称"]).strip()
+                result[code] = {"name": name, "nb_pct": 0.0}
+    except Exception as e:
+        print(f"akshare 讀取失敗: {e}", flush=True)
+    return result
+
+
 def fetch_eastmoney_southbound():
+    """備援 2：東方財富分頁接口"""
     url = "https://push2.eastmoney.com/api/qt/clist/get"
     result = {}
     for page in range(1, 9):
@@ -135,22 +154,6 @@ def fetch_eastmoney_southbound():
     return result
 
 
-def fetch_akshare_southbound():
-    """備援：透過 akshare 抓取全量港股通成份股（約 550+ 隻）"""
-    import akshare as ak
-    result = {}
-    try:
-        df = ak.stock_hk_ggt_components_em()
-        for _, row in df.iterrows():
-            code = "".join(ch for ch in str(row["代码"]) if ch.isdigit()).zfill(5)
-            if len(code) == 5 and not code.startswith("8"):
-                name = PINNED_NAMES.get(code) or str(row["名称"]).strip()
-                result[code] = {"name": name, "nb_pct": 0.0}
-    except Exception as e:
-        print(f"akshare 讀取失敗: {e}", flush=True)
-    return result
-
-
 def get_southbound_universe(recent_dates, date_20d_str):
     session = requests.Session()
     headers = {**HEADERS, "Referer": MUTUAL_URL}
@@ -162,7 +165,6 @@ def get_southbound_universe(recent_dates, date_20d_str):
     gen = soup.find("input", {"id": "__VIEWSTATEGENERATOR"})
     val = soup.find("input", {"id": "__EVENTVALIDATION"})
 
-    # 若不足 450 隻，帶入最新交易日 POST 重試港交所總表
     if len(latest_map) < 450 and vs and gen:
         for d_try in reversed(recent_dates[-5:]):
             payload = {
@@ -182,11 +184,15 @@ def get_southbound_universe(recent_dates, date_20d_str):
             except Exception:
                 continue
 
-    # 若仍不足 450 隻，以 akshare 補齊全量港股通名單
     if len(latest_map) < 450:
         print(f"港交所僅回傳 {len(latest_map)} 隻，啟動 akshare 補齊全量港股通...", flush=True)
-        ak_map = fetch_akshare_southbound()
-        for k, v in ak_map.items():
+        for k, v in fetch_akshare_southbound().items():
+            if k not in latest_map:
+                latest_map[k] = v
+
+    if len(latest_map) < 450:
+        print(f"目前僅 {len(latest_map)} 隻，啟動東方財富備援補齊...", flush=True)
+        for k, v in fetch_eastmoney_southbound().items():
             if k not in latest_map:
                 latest_map[k] = v
 
@@ -255,7 +261,6 @@ def batch_scan_technicals(codes):
                 rvol = round(float(vol.iloc[-1] / avg_vol_50), 2) if avg_vol_50 > 0 else 0.0
                 t2_vol = int(vol.iloc[-3]) if len(vol) >= 3 and pd.notna(vol.iloc[-3]) else 0
 
-                # IBD 加權 RS Raw
                 r3 = close.iloc[-1] / close.iloc[-63] - 1 if len(close) > 63 else 0
                 r6 = close.iloc[-1] / close.iloc[-126] - 1 if len(close) > 126 else r3
                 r9 = close.iloc[-1] / close.iloc[-189] - 1 if len(close) > 189 else r6
@@ -278,7 +283,6 @@ def batch_scan_technicals(codes):
                 continue
         time.sleep(0.5)
 
-    # 計算全市場 RS Rating (1 - 99)
     if stats:
         rs_series = pd.Series({k: v["rs_raw"] for k, v in stats.items()})
         ranks = (rs_series.rank(pct=True) * 99).round(0).astype(int)
@@ -390,8 +394,13 @@ def analyze_deep(item):
             part_chg_20d = snap_now["participants"] - snap_20d["participants"]
 
         if snap_prev1 and t["t2_vol"] > 0:
-            merged = snap_now["df"][["shares"]].join(
-                snap_prev1["df"][["shares"]], lsuffix="_now", rsuffix="_prev", how="outer"
+            merged = pd.merge(
+                snap_now["df"][["shares"]],
+                snap_prev1["df"][["shares"]],
+                left_index=True,
+                right_index=True,
+                how="outer",
+                suffixes=("_now", "_prev"),
             ).fillna(0)
             if (merged["shares_now"] - merged["shares_prev"]).abs().max() > t["t2_vol"] * 1.05:
                 trap_flag = True
@@ -435,7 +444,7 @@ if __name__ == "__main__":
         json.dump(market_info, f, ensure_ascii=False, indent=2)
     print(f"大市狀態已寫入 market_status.json ({market_info['signal']})", flush=True)
 
-    # 2. 取得港股通名單及北水比例
+    # 2. 取得全港股通名單及北水比例 (550+ 隻)
     ref_dates = yf.Ticker("0700.HK").history(period="3mo").index.strftime("%Y/%m/%d").tolist()
     date_20d = ref_dates[-21] if len(ref_dates) >= 21 else (ref_dates[0] if ref_dates else None)
     latest_map, prev20_map = get_southbound_universe(ref_dates, date_20d)
@@ -444,7 +453,7 @@ if __name__ == "__main__":
     # 3. 批量下載日線並計算全市場 RS Rating
     tech_stats = batch_scan_technicals(all_codes)
 
-        # 4. 漏斗篩選進入深度掃描的標的
+    # 4. 漏斗篩選前 95 隻進入深度掃描
     candidates = []
     for code in all_codes:
         if code not in tech_stats:
@@ -468,17 +477,44 @@ if __name__ == "__main__":
     selected = sorted(candidates, key=lambda x: x["priority"], reverse=True)[:MAX_DEEP_SCAN]
     print(f"漏斗篩選出 {len(selected)} 隻標的進入深度掃描...", flush=True)
 
-    # 5. 多線程抓取基本面 + CCASS
-    results = []
+    # 5. 多線程抓取前 95 隻的基本面 + CCASS
+    deep_map = {}
     with ThreadPoolExecutor(max_workers=5) as ex:
         for future in as_completed([ex.submit(analyze_deep, item) for item in selected]):
             res = future.result()
             if res:
-                results.append(res)
+                deep_map[res["code"]] = res
 
-    # 6. 排序並輸出 CSV
-    if results:
-        out_df = pd.DataFrame(results).sort_values(by=["i_score", "rs_rating"], ascending=[False, False])
+    # 6. 合併全量 550+ 隻港股通數據並輸出 CSV
+    all_results = []
+    for code in all_codes:
+        if code not in tech_stats:
+            continue
+        full_code = f"{code}.HK"
+        if full_code in deep_map:
+            all_results.append(deep_map[full_code])
+        else:
+            t = tech_stats[code]
+            info_now = latest_map.get(code, {"name": PINNED_NAMES.get(code, full_code), "nb_pct": 0.0})
+            nb_now = info_now["nb_pct"]
+            nb_chg = round(nb_now - prev20_map.get(code, {}).get("nb_pct", nb_now), 2)
+            all_results.append({
+                "code": full_code, "name": info_now["name"],
+                "price": t["price"], "chg_pct": t["chg_pct"],
+                "rs_rating": t["rs_rating"], "dist_52w": t["dist_52w"],
+                "turnover_m": t["turnover_20d_m"], "rvol": t["rvol"],
+                "is_stage2": t["stage2"], "trend_ok": t["trend_ok"],
+                "eps_g": None, "rev_g": None, "roe": None,
+                "nb_pct": nb_now, "nb_chg_20d": nb_chg,
+                "long_chg_20d": None, "retail_chg_20d": None,
+                "top10_pct": None, "top10_chg_20d": None,
+                "part_chg_20d": None,
+                "trap": "僅技術面",
+                "i_score": 0,
+            })
+
+    if all_results:
+        out_df = pd.DataFrame(all_results).sort_values(by=["i_score", "rs_rating"], ascending=[False, False])
     else:
         out_df = pd.DataFrame(columns=[
             "code", "name", "price", "chg_pct", "rs_rating", "dist_52w",
@@ -487,4 +523,4 @@ if __name__ == "__main__":
             "top10_pct", "top10_chg_20d", "part_chg_20d", "trap", "i_score"
         ])
     out_df.to_csv("canslim_master.csv", index=False, encoding="utf-8-sig")
-    print(f"掃描完成！已輸出 {len(out_df)} 筆結果至 canslim_master.csv。", flush=True)
+    print(f"掃描完成！共輸出 {len(out_df)} 隻港股通（含 {len(deep_map)} 隻深度掃描）至 canslim_master.csv。", flush=True)
