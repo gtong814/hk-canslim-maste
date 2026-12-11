@@ -425,4 +425,40 @@ if __name__ == "__main__":
             continue
         t = tech_stats[code]
         info_now = latest_map.get(code, {"name": PINNED_NAMES.get(code, f"{code}.HK"), "nb_pct": 0.0})
-        nb_now = info_now
+               nb_now = info_now["nb_pct"]
+        nb_chg = round(nb_now - prev20_map.get(code, {}).get("nb_pct", nb_now), 2)
+
+        is_pinned = code in PINNED_CODES
+        is_strong = (t["rs_rating"] >= 75) and (t["turnover_20d_m"] >= 20)
+        is_accum = nb_chg >= 0.8
+
+        if is_pinned or is_strong or is_accum:
+            priority = (100 if is_pinned else 0) + t["rs_rating"] + (nb_chg * 10)
+            candidates.append({
+                "code_raw": code, "name": info_now["name"], "tech": t,
+                "nb_pct_summary": nb_now, "nb_chg_summary": nb_chg, "priority": priority
+            })
+
+    selected = sorted(candidates, key=lambda x: x["priority"], reverse=True)[:MAX_DEEP_SCAN]
+    print(f"漏斗篩選出 {len(selected)} 隻標的進入深度掃描...", flush=True)
+
+    # 5. 多線程抓取基本面 + CCASS
+    results = []
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        for future in as_completed([ex.submit(analyze_deep, item) for item in selected]):
+            res = future.result()
+            if res:
+                results.append(res)
+
+    # 6. 排序並輸出 CSV
+    if results:
+        out_df = pd.DataFrame(results).sort_values(by=["i_score", "rs_rating"], ascending=[False, False])
+    else:
+        out_df = pd.DataFrame(columns=[
+            "code", "name", "price", "chg_pct", "rs_rating", "dist_52w",
+            "turnover_m", "rvol", "is_stage2", "trend_ok", "eps_g", "rev_g", "roe",
+            "nb_pct", "nb_chg_20d", "long_chg_20d", "retail_chg_20d",
+            "top10_pct", "top10_chg_20d", "part_chg_20d", "trap", "i_score"
+        ])
+    out_df.to_csv("canslim_master.csv", index=False, encoding="utf-8-sig")
+    print(f"掃描完成！已輸出 {len(out_df)} 筆結果至 canslim_master.csv。", flush=True)
