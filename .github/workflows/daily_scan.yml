@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install yfinance pandas numpy requests beautifulsoup4 lxml pytz
+      - run: pip install yfinance pandas numpy requests beautifulsoup4 lxml pytz akshare
       - run: python scan_master.py
       - name: Commit & Push Dashboard
         run: |
