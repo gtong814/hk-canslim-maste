@@ -1,9 +1,9 @@
 {
-  "updated_at": "2026-12-12 09:44 HKT",
-  "hsi_close": 22424.43,
-  "sma50": 23413.94,
-  "sma200": 24809.35,
-  "dist_days_25d": 8,
+  "updated_at": "2026-12-14 23:20 HKT",
+  "hsi_close": 22332.37,
+  "sma50": 23333.42,
+  "sma200": 24763.79,
+  "dist_days_25d": 9,
   "status": "大市調整中 (Market in Correction)",
   "signal": "RED"
 }
